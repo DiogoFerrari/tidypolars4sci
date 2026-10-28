@@ -1558,7 +1558,8 @@ class tibble(pl.DataFrame):
 
         return from_polars(df_target.select(df_target.columns))
 
-    def crossing(self, *args, flatten_dict=False, **kwargs):
+    def crossing(self, *args, flatten_dict=False, format='wide',
+                 long_colnames=None, **kwargs):
         """
         Expands the existing tibble for each value of the
         variables used in the `crossing()` argument. See Returns.
@@ -1575,6 +1576,25 @@ class tibble(pl.DataFrame):
             are kept as list elements of the rows (e.g., [['a'], ['x', 'z']]
             crosses ['a'] and ['x', 'z']). If True, nested lists are
             flattened (e.g., [['a'], ['x', 'z']] crosses 'a', 'x', and 'z').
+
+        format : str
+            Either 'wide' (default) or 'long'. If 'wide', each variable
+            (dictionary key or keyword) becomes a column, and the rows
+            contain all combinations of their values. If 'long', two
+            columns are created instead: one with the variable names
+            (dictionary keys or keywords) and one with their values. The
+            original tibble is replicated for each (name, value) pair.
+            If the values of different variables have different types,
+            they are cast to string. If some values are lists and others
+            are not (see `flatten_dict`), the non-list values are wrapped
+            in lists so that the values column is a list column.
+
+        long_colnames : list or tuple of two str, optional
+            Names of the two columns created when `format='long'`.
+            Default is None, which uses 'key' and 'values'. If a name
+            already exists in the tibble, a numeric suffix is added to
+            both names (e.g., 'key1' and 'values1') to avoid conflicts.
+            Ignored when `format='wide'`.
 
         *kwargs : list
             keyword will be the variable name, and the values in the list
@@ -1637,7 +1657,40 @@ class tibble(pl.DataFrame):
         │   3   x   │
         │   3   z   │
         └───────────┘
+        >>> tp.tibble().crossing(d, flatten_dict=True, format='long')
+        shape: (5, 2)
+        ┌──────────────┐
+        │ key   values │
+        │ str   str    │
+        ╞══════════════╡
+        │ d1    2      │
+        │ d1    3      │
+        │ d2    a      │
+        │ d2    x      │
+        │ d2    z      │
+        └──────────────┘
+        >>> tp.tibble().crossing(d, flatten_dict=True, format='long',
+        ...                      long_colnames=['variable', 'value'])
+        shape: (5, 2)
+        ┌───────────────────┐
+        │ variable   value  │
+        │ str        str    │
+        ╞═══════════════════╡
+        │ d1         2      │
+        │ d1         3      │
+        │ d2         a      │
+        │ d2         x      │
+        │ d2         z      │
+        └───────────────────┘
         """
+        if format not in ('wide', 'long'):
+            raise ValueError(f"format must be 'wide' or 'long', got {format!r}")
+        if long_colnames is None:
+            long_colnames = ('key', 'values')
+        long_colnames = _as_list(long_colnames)
+        if len(long_colnames) != 2 or not all(isinstance(c, str) for c in long_colnames):
+            raise ValueError("long_colnames must be a list or tuple of two strings")
+
         crossing_vars = {}
         exprs = []
         for arg in args:
@@ -1652,10 +1705,47 @@ class tibble(pl.DataFrame):
             else:
                 exprs.append(arg)
         crossing_vars.update(kwargs)
-        out = self.mutate(*exprs, **crossing_vars).to_polars()
-        for var,_ in crossing_vars.items():
-            out = out.explode(var)
-        return out.pipe(from_polars)
+
+        if format == 'wide':
+            out = self.mutate(*exprs, **crossing_vars).to_polars()
+            for var,_ in crossing_vars.items():
+                out = out.explode(var)
+            return out.pipe(from_polars)
+
+        # format == 'long'
+        out = self.mutate(*exprs).to_polars()
+        key_col, val_col = long_colnames
+        existing = set(out.columns)
+        if key_col in existing or val_col in existing:
+            n = 1
+            while f"{key_col}{n}" in existing or f"{val_col}{n}" in existing:
+                n += 1
+            key_col, val_col = f"{key_col}{n}", f"{val_col}{n}"
+        keys, vals = [], []
+        for var, values in crossing_vars.items():
+            # do not use _as_list here: it flattens one level of nesting,
+            # but nested lists must be kept when flatten_dict=False
+            if isinstance(values, pl.Series):
+                values = values.to_list()
+            elif isinstance(values, (list, tuple)):
+                values = list(values)
+            else:
+                values = [values]
+            keys.extend([var] * len(values))
+            vals.extend(values)
+        # if lists and scalars are mixed, polars would create an Object
+        # column; wrap the scalars in lists to keep a list column instead
+        is_list = [isinstance(v, (list, tuple)) for v in vals]
+        if any(is_list) and not all(is_list):
+            vals = [v if isinstance(v, (list, tuple)) else [v] for v in vals]
+        long_df = pl.DataFrame([
+            pl.Series(key_col, keys, dtype=pl.String),
+            # strict=False casts values of mixed types to string
+            pl.Series(val_col, vals, strict=False),
+        ])
+        if out.height == 0 and out.width == 0:
+            return long_df.pipe(from_polars)
+        return out.join(long_df, how='cross').pipe(from_polars)
 
     def glimpse(self, regex='.'):
         """

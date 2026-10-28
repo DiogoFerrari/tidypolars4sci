@@ -13,6 +13,13 @@
   (Linux, macOS, and Windows), by default using all CPU cores but two.
   Off by default; useful only when each call is slow (e.g. fitting a
   model per row). Adds `joblib` as a dependency.
+* `tibble.crossing()` accepts dictionaries (keys become variable names),
+  with a `flatten_dict` option to flatten nested lists in the values.
+* `tibble.crossing()` gains a `format` argument. With `format='long'`
+  the variables are stacked in two columns, `key` (variable names) and
+  `values`, instead of one column per variable. The column names can be
+  set with `long_colnames`; a numeric suffix (`key1`, `values1`, ...) is
+  added when the names already exist in the data.
 
 ## [0.0.1.22] 
 

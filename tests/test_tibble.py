@@ -119,6 +119,55 @@ def test_crossing_dict_and_kwargs():
                           'e': [0, 1] * 4})
     assert actual.equals(expected), "crossing with dict and kwargs failed"
 
+def test_crossing_long():
+    """Can cross in long format, with key and values columns"""
+    df = tp.tibble({'a': [1, 2]})
+    actual = df.crossing({'d': ['x', 'y']}, e = ['u'], format='long')
+    expected = tp.tibble({'a': [1, 1, 1, 2, 2, 2],
+                          'key': ['d', 'd', 'e'] * 2,
+                          'values': ['x', 'y', 'u'] * 2})
+    assert actual.equals(expected), "crossing with format='long' failed"
+
+def test_crossing_long_flatten_and_mixed_types():
+    """Long format flattens nested lists and casts mixed types to str"""
+    d = {'d1': [2, 3], 'd2': [['a'], ['x', 'z']]}
+    actual = tp.tibble().crossing(d, flatten_dict=True, format='long')
+    expected = tp.tibble({'key': ['d1', 'd1', 'd2', 'd2', 'd2'],
+                          'values': ['2', '3', 'a', 'x', 'z']})
+    assert actual.equals(expected), "crossing long with flatten_dict failed"
+
+def test_crossing_long_keeps_nested_lists():
+    """Long format keeps nested lists when flatten_dict=False"""
+    d = {'d1': [2, 3], 'd2': [['a'], ['x', 'z']]}
+    actual = tp.tibble().crossing(d, format='long')
+    expected = tp.tibble({'key': ['d1', 'd1', 'd2', 'd2'],
+                          'values': [['2'], ['3'], ['a'], ['x', 'z']]})
+    assert actual.equals(expected), "crossing long with nested lists failed"
+
+def test_crossing_long_colnames():
+    """Can set the column names of the long format"""
+    actual = tp.tibble().crossing(c=['x', 'y'], format='long',
+                                  long_colnames=['variable', 'value'])
+    expected = tp.tibble({'variable': ['c', 'c'], 'value': ['x', 'y']})
+    assert actual.equals(expected), "crossing with long_colnames failed"
+
+def test_crossing_long_avoids_name_conflict():
+    """Long format adds a numeric suffix when key/values already exist"""
+    df = tp.tibble({'key': [1], 'key1': [2]})
+    actual = df.crossing(c=['x'], format='long')
+    assert actual.names == ['key', 'key1', 'key2', 'values2']
+    df = tp.tibble({'values': [1]})
+    actual = df.crossing(c=['x'], format='long',
+                         long_colnames=('key', 'values'))
+    assert actual.names == ['values', 'key1', 'values1']
+
+def test_crossing_invalid_format():
+    """Invalid format or long_colnames raise ValueError"""
+    with pytest.raises(ValueError):
+        tp.tibble().crossing(c=[1], format='tall')
+    with pytest.raises(ValueError):
+        tp.tibble().crossing(c=[1], format='long', long_colnames=['a'])
+
 def test_distinct_empty():
     """Can distinct columns"""
     df = tp.tibble({'x': ['a', 'a', 'b'], 'y': ['a', 'a', 'b']})
