@@ -191,3 +191,53 @@ Volvo 142E  &  21.4000  &  4  &  121.0000  &  109  &  4.1100  &  2.7800  &  18.6
 \end{tabular}}
 \end{table}
 #+end_src
+
+
+*** Adding a stamp to LaTeX tables
+:PROPERTIES:
+:CUSTOM_ID: latex-stamp
+:END:
+
+The argument ~stamp~ of ~to_latex()~ prints a text diagonally across the table, like a watermark. It is useful to mark tables that are not final, for instance tables with simulated data or preliminary results. Use ~\n~ to break the text in lines.
+
+#+BEGIN_SRC python :exports code :results silent :tangle src-write.py :cache yes :noweb no :session *Python* :linenums 1 :eval always
+from tidypolars4sci.data import mtcars as df
+
+tab = df.head(10).select('name', 'mpg', 'cyl', 'hp', 'wt')
+tabl = tab.to_latex(caption="Ten cars of the mtcars data.", digits=1,
+                    stamp="Placeholder\n(simulated data)")
+#+END_SRC
+
+This is the table after compiling the LaTeX code.
+
+#+Name:  latex-stamp
+[[./tables-and-figures/latex-stamp.png]]
+
+The stamp is centered automatically. It is centered horizontally on the table, and vertically between the top and the bottom rules. There is nothing to adjust by hand, whatever the size of the table.
+
+- The LaTeX code of the table is self-contained. It needs no custom command or ~.sty~ file, only the LaTeX packages ~graphicx~ and ~xcolor~ (and ~booktabs~, as any table created by ~to_latex()~).
+- It works with tables scaled to the width of the page (~scale=True~, the default) and with rotated tables (~rotate=True~).
+- In a multipage table (~longtable=True~) each page gets its own stamp, centered on the part of the table on that page. In this case the position of the stamp is read from the ~.aux~ file, so the document must be compiled twice. That is already required by the package ~longtable~.
+- The text of the stamp is LaTeX code and it is not escaped. A literal ~%~ or ~_~ must be written as ~\%~ or ~\_~.
+- The same argument can be used when saving the table with ~save_data()~, with ~kws_latex={'stamp': "Placeholder\n(simulated data)"}~.
+
+The appearance of the stamp can be changed with the dictionary ~stamp_features~. Only the features to change need to be in the dictionary. The others keep their default values.
+
+#+BEGIN_SRC python :exports code :results silent :tangle src-write.py :cache yes :noweb no :session *Python* :linenums 1 :eval always
+tabl = tab.to_latex(caption="Ten cars of the mtcars data.", digits=1,
+                    stamp="Draft",
+                    stamp_features={'color': 'blue!30', 'angle': 20, 'size': 'huge'})
+#+END_SRC
+
+#+Name:  latex-stamp-features
+[[./tables-and-figures/latex-stamp-features.png]]
+
+These are the features and their default values.
+
+- ~color~ (default ~'red!25!white'~). Color of the stamp, in the syntax of the package ~xcolor~.
+- ~size~ (default ~'Huge'~). A LaTeX font size command (~'tiny'~, ~'scriptsize'~, ~'footnotesize'~, ~'small'~, ~'normalsize'~, ~'large'~, ~'Large'~, ~'LARGE'~, ~'huge'~, ~'Huge'~) or a number with the font size in points. A size in points requires a scalable font.
+- ~angle~ (default ~45~). Rotation in degrees, counterclockwise.
+- ~bold~ (default ~True~). Whether to use bold font.
+- ~align~ (default ~'c'~). Alignment of the lines of a stamp with more than one line (~'l'~, ~'c'~, or ~'r'~).
+- ~fit~ (default ~True~). If ~True~, the stamp is shrunk when it is larger than the table, so it never covers the caption or the text around the table. The stamp is never enlarged. In a table with few rows the stamp may become small. In that case use a smaller ~angle~, or use ~fit=False~ to keep the size of the font.
+- ~layer~ (default ~'back'~). With ~'back'~ the stamp is printed behind the content of the table, which remains readable. With ~'front'~ it is printed over the content.
