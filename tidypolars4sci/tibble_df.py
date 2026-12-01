@@ -6,7 +6,6 @@ from .utils import (_as_list,
                     _kwargs_as_exprs,
                     _mutate_cols,
                     _mutate_groups,
-                    _uses_row_number,
                     _uses_by,
                     _auto_dtype_names,
                     _resolve_auto_dtypes,
@@ -2739,7 +2738,7 @@ class tibble(pl.DataFrame):
 
         group_rows_by : str, default=None
             Name of the variable in the data with values to group
-            the rows by.
+            the rows by. For ordered factors, groups follow the declared levels.
 
         group_title_align : str, default='l'
             Alignment of the title of each row group
@@ -2805,6 +2804,10 @@ class tibble(pl.DataFrame):
         # cast categorical/enum to string first, str.replace_all only works on strings
         cat_cols = [c for c, dtype in self.to_polars().schema.items()
                     if dtype == pl.Categorical or isinstance(dtype, pl.Enum)]
+        factor_groups = group_rows_by in cat_cols
+        if factor_groups:
+            # Sort while the grouping column still carries its factor order.
+            self = self.arrange(group_rows_by)
         if cat_cols:
             self = self.mutate(across(cat_cols, lambda col: col.cast(pl.String)))
         char_cols = self.to_polars().select(cs.string()).columns
@@ -2814,9 +2817,9 @@ class tibble(pl.DataFrame):
         if char_cols:
             self = self.mutate(across(char_cols, lambda col: str_replace_all(col, '\n', NEW_LINE_MARKER)))
 
-        # this must be the first operation
         if group_rows_by is not None:
-            self = self.arrange(group_rows_by)
+            if not factor_groups:
+                self = self.arrange(group_rows_by)
             tabm = self.to_pandas().drop([group_rows_by], axis=1)
         else:
             tabm = self.to_pandas()
@@ -3344,10 +3347,7 @@ class TibbleGroupBy(pl.dataframe.group_by.GroupBy):
         return TibbleGroupBy
 
     def mutate(self, *args, **kwargs):
-        exprs = _as_list(args) + _kwargs_as_exprs(kwargs)
-        if any(_uses_row_number(expr) for expr in exprs):
-            return self.df.mutate(*args, by=self.by, **kwargs)
-        return self.map_groups(lambda x: from_polars(x).mutate(*args, **kwargs))
+        return self.df.mutate(*args, by=self.by, **kwargs)
 
     def filter(self, *args, **kwargs):
         out = self.map_groups(lambda x: from_polars(x).filter(*args, **kwargs))

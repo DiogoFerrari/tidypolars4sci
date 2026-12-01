@@ -9,7 +9,7 @@ __all__ = [
     "abs", "cor", "cov", "count", "first", "last", "length",
     "max", "mean", "median", "min", "n",
      "quantile", "sd", "sum", "var", "rank",
-    "floor", 'scale'
+    "floor", "log", "log10", "sqrt", 'scale'
 ]
 
 

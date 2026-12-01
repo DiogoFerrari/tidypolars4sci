@@ -15,7 +15,11 @@ from .utils import (
     _str_to_lit
     )
 
-__all__ = ["case_when", "n_distinct", 'map', 'round', 'row_number', 'func']
+__all__ = [
+    "between", "case_when", "coalesce", "func", "if_else", "is_finite",
+    "is_in", "is_infinite", "is_not", "is_not_in", "is_not_null", "is_null",
+    "lead", "map", "n_distinct", "rep", "replace_null", "round", "row_number",
+]
 
 def between(x, left, right):
     """
@@ -51,13 +55,7 @@ def coalesce(*args):
     --------
     >>> df.mutate(abs_x = tp.cast(col('x'), tp.Float64))
     """
-    args = _as_list(args)
-    expr = if_else(args[0].is_null(), args[1], args[0])
-    if len(args) > 2:
-        locs = range(2, len(args))
-        for i in locs:
-            expr = if_else(expr.is_null(), args[i], expr)
-    return expr
+    return pl.coalesce(*args)
 
 def if_else(condition, true, false):
     """
@@ -102,6 +100,27 @@ def lead(x, n: int = 1, default = None):
     x = _col_expr(x)
     return x.shift(-n, fill_value = default)
 
+def is_finite(x):
+    return _col_expr(x).is_finite()
+
+def is_in(x, values):
+    return _col_expr(x).is_in(values)
+
+def is_infinite(x):
+    return _col_expr(x).is_infinite()
+
+def is_not(x):
+    return ~_col_expr(x)
+
+def is_not_in(x, values):
+    return ~is_in(x, values)
+
+def is_not_null(x):
+    return _col_expr(x).is_not_null()
+
+def is_null(x):
+    return _col_expr(x).is_null()
+
 def n_distinct(x):
     """
     Get number of distinct values in a column
@@ -135,18 +154,22 @@ def rep(x, times = 1):
     >>> tp.rep(1, 3)
     >>> tp.rep(pl.Series(range(3)), 3)
     """
+    from .tibble_df import tibble
+
+    if isinstance(x, tibble):
+        if times <= 0:
+            return x.head(0)
+        return x.bind_rows(*([x] * (times - 1)))
     if _is_constant(x):
         out = [x]
     elif _is_series(x):
         out = x.to_list()
     elif _is_list(x):
         out = x
-    elif isinstance(x, tibble):
-        out = pl.concat([x for i in range(times)]).pipe(from_polars)
     elif _is_iterable(x):
         out = list(x)
     else:
-        ValueError("Incompatible type")
+        raise ValueError("Incompatible type")
     if _is_list(out):
         out = pl.Series(out * times)
     return out
@@ -165,7 +188,9 @@ def replace_null(x, replace = None):
     >>> df = tp.tibble(x = [0, None], y = [None, None])
     >>> df.mutate(x = tp.replace_null(col('x'), 1))
     """
-    if replace == None: return x
+    x = _col_expr(x)
+    if replace is None:
+        return x
     return x.fill_null(replace)
 
 def round(x, digits = 0):
@@ -220,6 +245,10 @@ def case_when(*args, _default = None):
     >>>                          _default = 0)
     >>> )
     """
+    if len(args) == 1 and _default is None:
+        return pl.when(args[0])
+    if not args or len(args) % 2:
+        raise ValueError("case_when requires condition/value pairs or a single condition for .then()")
     conditions = [args[i] for i in range(0, len(args), 2)]
     values = [args[i] for i in range(1, len(args), 2)]
     values = [_str_to_lit(value) for value in values]
@@ -280,6 +309,15 @@ def map(cols, _fun, return_dtype=None, parallel=False, n_jobs=None):
     """
     # A single expression (e.g. from str_wrap) cannot go through _as_list
     cols = [cols] if _is_expr(cols) else _as_list(cols)
+    # With named columns the callback arity is known before Polars runs it.
+    # Selectors can expand to several columns only when a frame is available.
+    if all(isinstance(c, str) and not pl.col(c).meta.has_multiple_outputs() for c in cols):
+        try:
+            signature = inspect.signature(_fun)
+        except (TypeError, ValueError):
+            pass  # Some extension callables have no inspectable signature.
+        else:
+            signature.bind(*([None] * len(cols)))
     auto = return_dtype is None
     dtype = pl.Object if auto else return_dtype
     n_jobs = _map_n_jobs(n_jobs) if parallel else 1

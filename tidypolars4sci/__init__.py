@@ -8,6 +8,7 @@ except:
 from .io import *
 from .funs import *
 from .helpers import *
+from .lubridate import as_date, make_date, mday, quarter, wday, week, yday, year
 from .reexports import *
 from .stringr import *
 from .stats import *

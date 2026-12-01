@@ -64,6 +64,11 @@ def test_case_when():
     expected = tp.tibble(x = range(1, 4), case_x = [0, 1, 0])
     assert actual.equals(expected), "case_when failed"
 
+def test_case_when_pairs_with_string_literals():
+    df = tp.tibble(x=[1, 2, 3])
+    actual = df.mutate(y=tp.case_when(col('x') == 1, 'one', col('x') == 2, 'two', _default='other'))
+    assert actual.pull('y').to_list() == ['one', 'two', 'other']
+
 def test_casting():
     """Can do type casting"""
     df = tp.tibble(int_col = [0, 0, 1], float_col = [1.0, 2.0, 3.0], chr_col = ["1", "2", "3"])
@@ -214,6 +219,11 @@ def test_replace_null():
     expected = tp.tibble(x = [0, 1], y = [None, None])
     assert actual.equals(expected), "replace_null function failed"
 
+def test_null_helpers_accept_column_names():
+    df = tp.tibble(x=[1, None, None], y=[None, 2, None])
+    actual = df.mutate(z=tp.coalesce('x', 'y'), filled=tp.replace_null('z', 0))
+    assert actual.pull('filled').to_list() == [1, 2, 0]
+
 def test_row_number():
     """Can get row number"""
     df = tp.tibble(x = ['a', 'a', 'b'])
@@ -323,8 +333,13 @@ def test_map_single_column_receives_value():
 def test_map_wrong_arity_raises():
     """A function that does not accept one argument per column fails"""
     df = tp.tibble({'a': [1, 2], 'b': [3, 4]})
-    with pytest.raises(Exception):
+    with pytest.raises(TypeError):
         df.mutate(s = tp.map(['a', 'b'], lambda row: row[0] + row[1]))
+
+def test_map_in_explicit_grouped_mutate():
+    df = tp.tibble(g=['a', 'b', 'a'], x=[1, 4, 3])
+    actual = df.group_by('g').mutate(centered=tp.map([col('x') - col('x').mean()], lambda x: x))
+    assert actual.arrange('x').pull('centered').to_list() == [-1.0, 1.0, 0.0]
 
 def test_map_unpacks_nested():
     """Can map over nested data with multiple arguments"""

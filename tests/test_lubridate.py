@@ -1,3 +1,5 @@
+from datetime import date
+
 import tidypolars4sci as tp
 from tidypolars4sci import col
 
@@ -20,7 +22,7 @@ def test_date():
         .mutate(date = col('x').str.strptime(tp.Date))
         .mutate(date_check = col('date'),
                 mday = col('date').dt.day(),
-                quarter = tp.Series([1, 3]),
+                quarter = tp.Series([1, 4]),
                 wday = col('date').dt.weekday() + 1,
                 week = col('date').dt.week(),
                 yday = col('date').dt.ordinal_day(),
@@ -33,9 +35,16 @@ def test_as_date_fmt():
     """Can pass fmt to as_date"""
     df = tp.tibble(date = ['12/31/2021'])
     out = df.mutate(date_parsed = tp.as_date(col('date'), fmt='%m/%d/%Y'))
-    assert out.pull().is_datelike(), "as_date fmt failed"
+    assert out.pull().dtype == tp.Date
+    assert out.pull().to_list() == [date(2021, 12, 31)]
 
 def test_make_date():
     df = tp.tibble(date = ['2021-12-1']).mutate(date = tp.as_date('date'))
     out = df.mutate(date = tp.make_date(2021, 12, 1))
-    assert df.pull('date').series_equal(out.pull('date')), "make_date failed"
+    assert df.pull('date').equals(out.pull('date')), "make_date failed"
+
+def test_calendar_boundaries():
+    df = tp.tibble(date=[date(2026, month, 1) for month in range(1, 13)])
+    assert df.mutate(q=tp.quarter("date")).pull().to_list() == [1]*3 + [2]*3 + [3]*3 + [4]*3
+    week = tp.tibble(date=[date(2026, 12, day) for day in range(6, 13)])
+    assert week.mutate(w=tp.wday("date")).pull().to_list() == list(range(1, 8))

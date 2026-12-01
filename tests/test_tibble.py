@@ -973,6 +973,28 @@ def test_to_latex_returns_string_and_writes_file(tmp_path):
     assert "\\begin{table}" in out.read_text()
 
 
+@pytest.mark.parametrize("longtable", [False, True])
+def test_to_latex_group_rows_preserves_factor_order(longtable):
+    df = tp.tibble(group=["low", "top_rank", "middle", "top_rank"],
+                   item=["L", "T1", "M", "T2"])
+    levels = ["top_rank", "unused", "middle", "low"]
+    factor_df = df.mutate(group=tp.as_factor("group", levels=levels))
+
+    def group_rows(frame):
+        latex = frame.to_latex(group_rows_by="group", escape=True, longtable=longtable)
+        return [line for line in latex.splitlines()
+                if line.startswith((r"\addlinespace[0.3em]\multicolumn", r"\hspace{1em}"))]
+
+    def heading(label):
+        return r"\addlinespace[0.3em]\multicolumn{1}{l}{ \textbf{" + label + r"} }\\"
+
+    top = [heading(r"top\_rank"), r"\hspace{1em}T1 \\", r"\hspace{1em}T2 \\"]
+    middle = [heading("middle"), r"\hspace{1em}M \\"]
+    low = [heading("low"), r"\hspace{1em}L \\"]
+    assert group_rows(factor_df) == top + middle + low
+    assert group_rows(df) == low + middle + top
+
+
 def test_to_latex_escape():
     df = tp.tibble(pct_x=["10%", "a_b & c"])
     # False: nothing escaped

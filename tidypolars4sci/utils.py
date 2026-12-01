@@ -172,16 +172,14 @@ def _uses_row_number(expr):
     return isinstance(expr, pl.Expr) and _ROW_NUMBER_COLUMN in expr.meta.root_names()
 
 def _mutate_groups(df, exprs, by):
-    if any(_uses_row_number(expr) for expr in exprs):
-        if df.height == 0:
-            return _mutate_cols(df, exprs)
-        return pl.concat([
-            _mutate_cols(group, exprs, group_number=i)
-            for i, (_, group) in enumerate(
-                df.group_by(by, maintain_order=True), start=1
-            )
-        ])
-    return df.group_by(by).map_groups(lambda group: _mutate_cols(group, exprs))
+    if df.height == 0:
+        return _mutate_cols(df, exprs)
+    # Evaluate outside a Polars map_groups callback so a Python UDF in a
+    # mutate expression can enter Polars again.
+    return pl.concat([
+        _mutate_cols(group, exprs, group_number=i)
+        for i, (_, group) in enumerate(df.group_by(by, maintain_order=True), start=1)
+    ])
 
 def _str_to_lit(x):
     if _is_string(x):

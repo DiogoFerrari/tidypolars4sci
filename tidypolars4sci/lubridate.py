@@ -36,7 +36,7 @@ def as_date(x, fmt = None):
     >>> df.mutate(date_x = tp.as_date(col('x')))
     """
     x = _col_expr(x)
-    return x.str.strptime(pl.Date, fmt = fmt)
+    return x.str.strptime(pl.Date, format=fmt)
 
 def as_datetime(x, fmt = None):
     """
@@ -179,7 +179,7 @@ def quarter(x):
     >>> df.mutate(quarter = tp.quarter(col('x')))
     """
     x = _col_expr(x)
-    return (x.dt.month() // 4) + 1
+    return x.dt.quarter()
 
 def dt_round(x, rule, n):
     """
@@ -238,7 +238,7 @@ def wday(x):
     >>> df.mutate(weekday = tp.wday(col('x')))
     """
     x = _col_expr(x)
-    return x.dt.weekday() + 1
+    return x.dt.weekday() % 7 + 1
 
 def week(x):
     """
