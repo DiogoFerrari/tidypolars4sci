@@ -4,6 +4,8 @@ import inspect
 import pandas as pd
 import polars as pl
 import pytest
+import shutil
+import subprocess
 from tidypolars4sci.utils import _repeat
 
 def test_arrange1():
@@ -1011,6 +1013,164 @@ def test_to_latex_escape():
     assert "\\makecell{a\\_b\\\\c}" in latex
     with pytest.raises(AssertionError):
         df.to_latex(escape=['@'])
+
+
+def test_to_latex_longtable_caption_and_label():
+    df = tp.tibble(x=["x", "a", "x"], y=[1, 2, 3])
+
+    def first_head(latex):
+        return latex[:latex.index("\\endfirsthead")]
+
+    # caption and label: printed once on the first page, repeated on the others
+    latex = df.to_latex(longtable=True, caption="Caption", label="tab:a")
+    assert "\\begin{longtable}{ll}\n\\caption{Caption}\\label{tab:a}\\\\\n\\toprule" in latex
+    assert first_head(latex).count("\\caption") == 1
+    assert latex.count("\\caption[]{Caption}\\\\") == 1
+    assert latex.count("\\label{tab:a}") == 1
+    # caption without label
+    latex = df.to_latex(longtable=True, caption="Caption")
+    assert "\\begin{longtable}{ll}\n\\caption{Caption}\\\\\n\\toprule" in latex
+    assert "\\label" not in latex
+    # label without caption: no caption, and no empty row for the label
+    latex = df.to_latex(longtable=True, label="tab:a")
+    assert "\\begin{longtable}{ll}\n\\noalign{\\label{tab:a}}\n\\toprule" in latex
+    assert "\\caption" not in latex
+    # neither
+    latex = df.to_latex(longtable=True)
+    assert "\\begin{longtable}{ll}\n\\toprule" in latex
+    assert "\\caption" not in latex and "None" not in latex
+    # no table environment to convert (position=None)
+    latex = df.to_latex(longtable=True, caption="Caption", position=None)
+    assert "{table}" not in latex and "{tabular}" not in latex
+    assert latex.count("\\begin{longtable}") == 1 and latex.count("\\end{longtable}") == 1
+    # a row of the body equal to the header row is not taken for the header
+    body = latex[latex.index("\\endlastfoot"):latex.index("\\end{longtable}")]
+    assert [row for row in body.splitlines() if row.endswith("\\\\")] == \
+        ["x  &  1 \\\\", "a  &  2 \\\\", "x  &  3 \\\\"]
+    one = tp.tibble(x=["x", "a"]).to_latex(longtable=True)
+    assert one.count("\\endhead") == 1
+    assert one[one.index("\\endlastfoot"):].count("x \\\\") == 1
+
+
+STAMP = "Placeholder\n(simulated data)"
+
+
+def test_to_latex_without_stamp_is_unchanged():
+    df = tp.tibble(x=[1, 2], y=["a", "b"])
+    for kws in ({}, {"longtable": True}, {"stamp": ""}, {"stamp": None}, {"stamp": "  "}):
+        latex = df.to_latex(caption="Caption", **kws)
+        assert "stamp" not in latex and "rotatebox" not in latex
+    assert df.to_latex(stamp="") == df.to_latex()
+    assert "\\resizebox{\\ifdim\\width>\\linewidth" in df.to_latex()
+
+
+def test_to_latex_stamp_defaults():
+    df = tp.tibble(x=[1, 2], y=["a", "b"])
+    latex = df.to_latex(caption="Caption", label="tab:test", stamp=STAMP,
+                        footnotes={"l": "A note."})
+    # same look as the default placeholder: 45 degrees, light red, Huge, bold
+    assert ("\\rotatebox[origin=c]{45}{\\textcolor{red!25!white}{\\Huge\\bfseries"
+            in latex)
+    assert "Placeholder\\\\(simulated data)" in latex
+    # self-contained: no custom command, the table is boxed and measured
+    assert "\\placeholdertable" not in latex
+    assert latex.count("\\begin{table}") == 1 and latex.count("\\end{table}") == 1
+    assert "\\sbox4{\\begin{tabular}{ll}" in latex
+    assert "\\caption{Caption}" in latex and "\\label{tab:test}" in latex
+    # footnotes are measured apart, so the stamp is centered between the rules
+    assert "\\sbox6{\\begin{tabular}{ll}\n\\multicolumn{2}{l}{A note.}\\\\" in latex
+    # scaled to the line width, and stamp shrunk if larger than the table
+    assert "\\ifdim\\wd4>\\linewidth" in latex
+    assert "\\ifdim\\wd6>\\wd4" in latex
+
+    latex = df.to_latex(stamp=STAMP, scale=False, stamp_features={"fit": False})
+    assert "\\resizebox" not in latex
+
+
+def test_to_latex_stamp_features():
+    df = tp.tibble(x=[1, 2], y=["a", "b"])
+    latex = df.to_latex(stamp="Draft", stamp_features={
+        "color": "gray!40", "size": "large", "angle": 30, "bold": False,
+        "align": "l", "layer": "front"})
+    assert "\\rotatebox[origin=c]{30}{\\textcolor{gray!40}{\\large\\renewcommand" in latex
+    assert "\\begin{tabular}{@{}l@{}}Draft\\end{tabular}" in latex
+    # 'front' prints the stamp after the table, 'back' before it
+    assert "\\usebox4\\makebox[0pt][r]" in latex
+    assert "\\makebox[0pt][l]" in df.to_latex(stamp="Draft")
+
+    latex = df.to_latex(stamp="Draft", stamp_features={"size": 30})
+    assert "\\fontsize{30}{36}\\selectfont\\bfseries" in latex
+
+    for bad in ({"colour": "red"}, {"size": "enormous"}, {"size": -1},
+                {"angle": "45"}, {"align": "x"}, {"layer": "top"}, {"fit": 1}):
+        with pytest.raises(ValueError):
+            df.to_latex(stamp="Draft", stamp_features=bad)
+    with pytest.raises(TypeError):
+        df.to_latex(stamp="Draft", stamp_features=["color"])
+    # features are only checked when there is a stamp
+    assert df.to_latex(stamp_features={"colour": "red"}) == df.to_latex()
+
+
+@pytest.mark.parametrize("kws", [{}, {"tabular": True}, {"longtable": True},
+                                 {"longtable": True, "rotate": True},
+                                 {"footnotes": {"l": "Note."}, "stamp_features": {"layer": "front"}}])
+def test_to_latex_has_no_comment_character(kws):
+    # the code must survive a later escape of every "%" (see the stamp code)
+    df = tp.tibble(g=["a", "a", "b"], x=[1, 2, 3], y=["u", "v", "w"])
+    for stamp in ("", STAMP):
+        latex = df.to_latex(caption="Caption", label="tab:a", stamp=stamp,
+                            group_rows_by="g", **kws)
+        assert "%" not in latex
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_to_latex_stamp_longtable(rotate):
+    df = tp.tibble(g=["a", "a", "b"], x=[1, 2, 3], y=["u", "v", "w"])
+    latex = df.to_latex(caption="Caption", stamp=STAMP, longtable=True,
+                        group_rows_by="g", rotate=rotate)
+    # definitions come before the table and need no package of their own
+    assert latex.index("\\protected\\def\\tpstampanchor") < latex.index("\\begin{longtable}")
+    assert "\\usepackage" not in latex
+    # every row of the body is an anchor (3 rows and 2 group titles)
+    assert [f"\\noalign{{\\tpstampanchor{{{i}}}}}" in latex for i in range(1, 7)] == \
+        [True] * 5 + [False]
+    # rules of the two headers and the two footers save their positions
+    assert latex.count("\\noalign{\\tpstamprec{T@\\the\\value{page}}}\\toprule") == 2
+    assert latex.count("\\bottomrule\\noalign{\\tpstamprec{B@\\the\\value{page}}}") == 2
+    assert latex.count("\\tpstamprec{L}\\hfill\\tpstamprec{R}") == 1
+    # same table and stamp give the same code
+    assert latex == df.to_latex(caption="Caption", stamp=STAMP, longtable=True,
+                                group_rows_by="g", rotate=rotate)
+
+
+@pytest.mark.skipif(shutil.which("pdflatex") is None, reason="needs pdflatex")
+def test_to_latex_stamp_compiles(tmp_path):
+    df = tp.tibble(g=["a", "a", "b"], x=[1, 2, 3], y=["u", "v\nz", "w"])
+    tables = [df.to_latex(caption="Caption", stamp=STAMP, footnotes={"l": "Note."}),
+              df.to_latex(stamp=STAMP, tabular=True, stamp_features={"layer": "front"}),
+              df.to_latex(caption="Caption", stamp=STAMP, rotate=True),
+              df.to_latex(caption="Caption", label="tab:a", stamp=STAMP, longtable=True,
+                          group_rows_by="g"),
+              df.to_latex(caption="Caption", label="tab:b", stamp=STAMP, longtable=True,
+                          rotate=True),
+              df.to_latex(caption="Caption", longtable=True),
+              df.to_latex(label="tab:c", longtable=True),
+              df.to_latex(longtable=True, stamp=STAMP),
+              df.to_latex(caption="Caption", longtable=True, position=None)]
+    doc = "\n".join(["\\documentclass{article}",
+                     "\\usepackage{booktabs,graphicx,xcolor,makecell,longtable,pdflscape,setspace}",
+                     "\\begin{document}",
+                     "\n\\clearpage\n".join(tables),
+                     "\\end{document}"])
+    (tmp_path / "doc.tex").write_text(doc)
+    for _ in range(2):
+        run = subprocess.run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error", "doc.tex"],
+                             cwd=tmp_path, capture_output=True, text=True, errors="replace")
+        if "not found" in run.stdout and ".sty" in run.stdout:
+            pytest.skip("LaTeX packages used by the tables are not installed")
+        assert run.returncode == 0, run.stdout[-2000:]
+    # the stamp of the multipage tables is placed with positions saved in the .aux
+    assert "tpstamp@" in (tmp_path / "doc.aux").read_text()
 
 
 def test_save_data_writes_requested_copies(tmp_path):

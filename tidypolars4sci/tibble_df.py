@@ -23,7 +23,7 @@ from operator import not_
 import numpy as np
 import pandas as pd
 import polars.selectors as cs
-import re, copy, os, inspect
+import re, copy, os, inspect, hashlib
 from itertools import chain
 import warnings
 from scipy.stats import norm as qnorm
@@ -48,6 +48,52 @@ def _latex_escape(s, chars):
         return s
     pattern = '[' + ''.join(re.escape(c) for c in chars) + ']'
     return re.sub(pattern, lambda m: _LATEX_ESCAPES[m.group(0)], s)
+
+# defaults of the stamp (watermark) of LaTeX tables; see tibble.to_latex()
+_LATEX_STAMP_FEATURES = {
+    'color': 'red!25!white',
+    'size': 'Huge',
+    'angle': 45,
+    'bold': True,
+    'align': 'c',
+    'fit': True,
+    'layer': 'back',
+}
+_LATEX_FONT_SIZES = ('tiny', 'scriptsize', 'footnotesize', 'small',
+                     'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge')
+
+# LaTeX code that places the stamp of a multipage table (longtable).
+# A longtable cannot be boxed and measured, so every row saves its
+# position on the page to the .aux file and, in the next LaTeX run,
+# one row per page draws the stamp centered between the rules of that
+# page. Positions are only compared with each other, so this also
+# works on rotated (landscape) pages.
+# The code of the stamps has no comment character (%), and every line
+# ends in a control word, so no "%" is needed to hide the ends of the
+# lines. It then survives users that escape all "%" of a table after
+# it was created.
+_LATEX_STAMP_LONGTABLE = r"""\ifdefined\pdfsavepos
+\global\let\tpstampS\pdfsavepos \global\let\tpstampX\pdflastxpos \global\let\tpstampY\pdflastypos
+\else
+\global\let\tpstampS\savepos \global\let\tpstampX\lastxpos \global\let\tpstampY\lastypos
+\fi
+\protected\def\tpstamprec#1{\tpstampS\expandafter\write\csname @auxout\endcsname{\string\expandafter\string\gdef\string\csname\space <ID>@p@#1\string\endcsname{\the\value{page}}\string\expandafter\string\gdef\string\csname\space <ID>@x@#1\string\endcsname{\the\tpstampX sp}\string\expandafter\string\gdef\string\csname\space <ID>@y@#1\string\endcsname{\the\tpstampY sp}}}\relax
+\protected\def\tpstampanchor#1{\tpstamprec{#1}\ifcsname <ID>@p@#1\endcsname
+\edef\tpstampp{\csname <ID>@p@#1\endcsname}\relax
+\edef\tpstampq{\ifcsname <ID>@p@\the\numexpr#1<NEIGHBOR>\relax\endcsname\csname <ID>@p@\the\numexpr#1<NEIGHBOR>\relax\endcsname\fi}\relax
+\ifx\tpstampp\tpstampq\else
+\ifcsname <ID>@y@T@\tpstampp\endcsname\ifcsname <ID>@y@B@\tpstampp\endcsname\ifcsname <ID>@x@R\endcsname
+\dimen4=\dimexpr\csname <ID>@x@R\endcsname-\csname <ID>@x@L\endcsname\relax
+\dimen6=\dimexpr\csname <ID>@y@T@\tpstampp\endcsname-\csname <ID>@y@B@\tpstampp\endcsname\relax
+\ifdim\dimen4>0pt \ifdim\dimen6>0pt
+\sbox6{<STAMP>}\relax
+<FIT>\dimen4=\dimexpr(\csname <ID>@x@L\endcsname+\csname <ID>@x@R\endcsname)/2-\csname <ID>@x@#1\endcsname-\wd6/2\relax
+\dimen6=\dimexpr(\csname <ID>@y@T@\tpstampp\endcsname+\csname <ID>@y@B@\tpstampp\endcsname)/2-\csname <ID>@y@#1\endcsname-(\ht6-\dp6)/2\relax
+\nointerlineskip\hbox to 0pt{\kern\dimen4 \raisebox{\dimen6}[0pt][0pt]{\box6}\hss}\fi\fi
+\fi\fi\fi
+\fi
+\fi}\relax
+"""
 warnings.filterwarnings("ignore", category=pl.exceptions.MapWithoutReturnDtypeWarning)
 
 __all__ = [
@@ -2682,6 +2728,8 @@ class tibble(pl.DataFrame):
                  scale = True,
                  parse_linebreaks=True,
                  tabular = False,
+                 stamp = "",
+                 stamp_features = None,
                  *args, **kws
                  ):
         """
@@ -2776,12 +2824,63 @@ class tibble(pl.DataFrame):
         tabular : bool, default=False
             Whether to use a tabular format for the output.
 
+        stamp : str, default=""
+            Text stamped diagonally across the table, like a watermark.
+            Ex: stamp="Placeholder\\n(simulated data)". Use \\n to
+            break lines. LaTeX markup is allowed, and the text is not
+            escaped. If empty (default), no stamp is added.
+            The stamp is centered automatically, horizontally on the
+            table and vertically between its top and bottom rules, for
+            any table size, including scaled and rotated tables. In a
+            multipage table (longtable=True) each page gets its own
+            stamp, centered on the part of the table on that page.
+            No custom LaTeX command or .sty file is needed. The table
+            code is self-contained and requires only the LaTeX
+            packages graphicx and xcolor.
+            Note: with longtable=True the position of the stamp is
+                  read from the .aux file, so the document must be
+                  compiled twice (longtable itself already requires
+                  that), or three times when column widths change.
+
+        stamp_features : dict, optional
+            Appearance of the stamp. The position is always computed
+            automatically. Missing keys use the default values.
+
+                color : str, default='red!25!white'
+                    Color, in xcolor syntax
+                size : str or number, default='Huge'
+                    A LaTeX font size command ('tiny', 'scriptsize',
+                    'footnotesize', 'small', 'normalsize', 'large',
+                    'Large', 'LARGE', 'huge', 'Huge') or a font size
+                    in points (it requires a scalable font)
+                angle : number, default=45
+                    Rotation in degrees, counterclockwise
+                bold : bool, default=True
+                    Whether to use bold font
+                align : str, default='c'
+                    Alignment of the lines of a stamp with more than
+                    one line ('l', 'c', or 'r')
+                fit : bool, default=True
+                    If True, the stamp is shrunk when it is larger
+                    than the table, so it never covers the caption
+                    or the surrounding text. It is never enlarged.
+                layer : str, default='back'
+                    'back' prints the stamp behind the content of
+                    the table, which remains readable. 'front'
+                    prints it over the content.
+
+            Ex: stamp_features={'color': 'gray!40', 'angle': 30}
+
         Returns
         -------
             str
                 A LaTeX formatted string of the tibble.
         """
         NEW_LINE_MARKER = '__new_lines__'
+
+        stamp = str(stamp).strip() if stamp is not None else ""
+        if stamp:
+            stamp_features = self.__to_latex_stamp_features__(stamp_features)
 
         assert footnotes is None or isinstance(footnotes, dict),\
             "'footnote' must be a dictionary"
@@ -2908,7 +3007,8 @@ class tibble(pl.DataFrame):
             tabl = re.sub(pattern="^", repl='\\\\begin{landscape}', string=tabl)
             tabl = re.sub(pattern="$", repl='\\\\end{landscape}', string=tabl)
 
-        if scale and not longtable:
+        # (a stamped table is scaled by the code that adds the stamp)
+        if scale and not longtable and not stamp:
             box = '\\resizebox{\\ifdim\\width>\\linewidth\\linewidth\\else\\width\\fi}{!}{'
             tabl = tabl.replace('\\begin{tabular}', f"{box}\n\\begin{{tabular}}")
             tabl = tabl.replace('\\end{tabular}', "\\end{tabular}}")
@@ -2916,6 +3016,19 @@ class tibble(pl.DataFrame):
         # linebreaks:
         if parse_linebreaks:
             tabl = self.__to_latex_breaklines__(tabl, longtable)
+
+        # stamp (must come last, it relies on the final rows of the table)
+        if stamp:
+            stamp_box = self.__to_latex_stamp_box__(stamp, stamp_features)
+            if longtable:
+                tabl = self.__to_latex_stamp_longtable__(tabl, stamp_box, stamp_features, ncols)
+            else:
+                tabl = self.__to_latex_stamp_table__(tabl, stamp_box, stamp_features, align, scale)
+
+        # the comments that mark the body of a longtable were only
+        # needed above; the final code has no comment character
+        if longtable:
+            tabl = re.sub(r'[ \t]*% -+ BODY (?:begins|ends) -+[ \t]*\n?', '', tabl)
 
         if fn:
             with open(fn, 'w') as f:
@@ -3056,12 +3169,27 @@ class tibble(pl.DataFrame):
                                label, position, footnote,
                                longtable_singlespace):
         header_old = self.__to_latex_extract_header__(tabl)
+
+        # The caption is printed once on the first page, with the label,
+        # and repeated on the following pages without a new entry in the
+        # list of tables. Without a caption, the label is kept in a
+        # \noalign so it does not create an empty row.
+        has_caption = caption is not None and str(caption).strip() != ''
+        caption_first = caption_next = ''
+        if has_caption:
+            caption_first = f"\\caption{{{caption}}}"
+            if label:
+                caption_first += f"\\label{{{label}}}"
+            caption_first += "\\\\\n"
+            caption_next = f"\\caption[]{{{caption}}}\\\\"
+        elif label:
+            caption_first = f"\\noalign{{\\label{{{label}}}}}\n"
+
         header_new = f"""
           {header_old}
 
         \\endfirsthead
-          \\caption[]{{ {caption} }}\\\\
-
+          {caption_next}
          \\multicolumn{{{ncols}}}{{l}}{{\\textit{{(continued)}}}}\\\\
         \\toprule
           {header_old}
@@ -3077,25 +3205,31 @@ class tibble(pl.DataFrame):
         % ----------------- BODY begins -----------------
         """
 
-        longtable_begin = f'\\begin{{longtable}}{{{align}}}\n\n\\caption[]{{{caption}}}\\\\'
-          
+        longtable_begin = f'\\begin{{longtable}}{{{align}}}\n{caption_first}'
         longtable_end   = f'% ----------------- BODY ends -----------------\n\\end{{longtable}}'
         if longtable_singlespace:
             longtable_begin = '\\begin{spacing}{1}\n' + longtable_begin 
             longtable_end   =  longtable_end + "\n\\end{spacing}"
-        
-        tabl = (tabl
-                .replace(f"\\begin{{table}}[{position}]", longtable_begin)
-                .replace("\\end{table}", longtable_end)
 
-                .replace(f"\\label{{{label}}}", f"\\label{{{label}}}\\\\")
+        # header: only the rows right after the top rule, never a row
+        # of the body that happens to have the same content
+        top = tabl.find('\\toprule')
+        start = tabl.find(header_old, top) if header_old and top != -1 else -1
+        if start != -1:
+            tabl = tabl[:start] + header_new + tabl[start + len(header_old):]
 
-                .replace("\\centering", '')
-                .replace(f"\\begin{{tabular}}{{{align}}}", '')
-                .replace("\\end{tabular}", '')
-                
-                .replace(header_old, header_new)
-                )
+        # beginning: everything from \begin{table} to \begin{tabular}
+        # (caption, label, and \centering) is replaced; the table
+        # environment may be absent (position=None)
+        begin = re.compile(r'(?:\\begin\{table\}.*?)?(?:\\centering\s*)?\\begin\{tabular\}\{'
+                           + re.escape(align) + r'\}[ \t]*\n?', flags=re.DOTALL)
+        tabl = begin.sub(lambda m: longtable_begin, tabl, count=1)
+
+        # end
+        stop = tabl.rfind('\\end{tabular}')
+        if stop != -1:
+            rest = re.sub(r'^\\end\{tabular\}\s*(?:\\end\{table\})?', '', tabl[stop:])
+            tabl = tabl[:stop] + longtable_end + rest
         return tabl
     
     def __to_latex_extract_header__(self, latex_table: str) -> str:
@@ -3261,6 +3395,163 @@ class tibble(pl.DataFrame):
             flags=re.DOTALL
         )
         return new_table_str
+
+    def __to_latex_stamp_features__(self, stamp_features):
+        # Validate the features of the stamp and complete them with the defaults.
+        if stamp_features is None:
+            stamp_features = {}
+        if not isinstance(stamp_features, dict):
+            raise TypeError("'stamp_features' must be a dictionary")
+        unknown = [k for k in stamp_features if k not in _LATEX_STAMP_FEATURES]
+        if unknown:
+            raise ValueError(f"Unknown stamp feature(s) {unknown}. "
+                             f"Valid features: {list(_LATEX_STAMP_FEATURES)}")
+        feats = {**_LATEX_STAMP_FEATURES, **stamp_features}
+
+        def is_number(x):
+            return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+        if not isinstance(feats['color'], str) or not feats['color'].strip():
+            raise ValueError("Stamp 'color' must be a color in xcolor syntax, "
+                             "e.g. 'red!25!white'")
+        size = feats['size']
+        if isinstance(size, str):
+            size = size.strip().lstrip('\\')
+            if size not in _LATEX_FONT_SIZES:
+                raise ValueError(f"Stamp 'size' must be one of {list(_LATEX_FONT_SIZES)} "
+                                 "or a font size in points")
+            feats['size'] = size
+        elif not (is_number(size) and size > 0):
+            raise ValueError(f"Stamp 'size' must be one of {list(_LATEX_FONT_SIZES)} "
+                             "or a font size in points")
+        if not is_number(feats['angle']):
+            raise ValueError("Stamp 'angle' must be a number (degrees)")
+        if feats['align'] not in ('l', 'c', 'r'):
+            raise ValueError("Stamp 'align' must be 'l', 'c', or 'r'")
+        if feats['layer'] not in ('back', 'front'):
+            raise ValueError("Stamp 'layer' must be 'back' or 'front'")
+        for key in ('bold', 'fit'):
+            if not isinstance(feats[key], bool):
+                raise ValueError(f"Stamp '{key}' must be True or False")
+        return feats
+
+    def __to_latex_stamp_box__(self, stamp, feats):
+        # LaTeX code of the stamp itself: rotated, colored text. The
+        # lines go in a one-column tabular, so the box is as wide as
+        # the longest line and rotates around its true center.
+        lines = [line.strip() for line in stamp.split('\n')]
+        text = '\\\\'.join(lines)
+        size = feats['size']
+        if isinstance(size, str):
+            font = f"\\{size}"
+        else:
+            font = f"\\fontsize{{{size:g}}}{{{1.2 * size:g}}}\\selectfont"
+        if feats['bold']:
+            font += "\\bfseries"
+        return (f"\\rotatebox[origin=c]{{{feats['angle']:g}}}{{"
+                f"\\textcolor{{{feats['color'].strip()}}}{{{font}"
+                f"\\renewcommand{{\\arraystretch}}{{1}}"
+                f"\\begin{{tabular}}{{@{{}}{feats['align']}@{{}}}}{text}\\end{{tabular}}}}}}")
+
+    def __to_latex_stamp_fit__(self, width, height):
+        # LaTeX code that shrinks the stamp (box 6) to the given width
+        # and height when it is larger than them, keeping its proportions.
+        return (f"\\ifdim\\wd6>{width} \\sbox6{{\\resizebox{{{width}}}{{!}}{{\\usebox6}}}}\\fi\n"
+                f"\\ifdim\\dimexpr\\ht6+\\dp6\\relax>{height} "
+                f"\\sbox6{{\\resizebox*{{!}}{{{height}}}{{\\usebox6}}}}\\fi\n")
+
+    def __to_latex_stamp_table__(self, tabl, stamp_box, feats, align, scale):
+        # Stamp of a table that fits in one page. The tabular is saved
+        # in a box and measured by LaTeX itself, and the stamp is
+        # printed centered on that box: horizontally on the table,
+        # vertically between the top and bottom rules (footnotes are
+        # below the bottom rule, so their height is measured apart
+        # and discounted). Nothing depends on the size of the table.
+        begin, end = '\\begin{tabular}', '\\end{tabular}'
+        start = tabl.find(begin)
+        stop = tabl.rfind(end)
+        if start == -1 or stop == -1:
+            return tabl
+        tabular = tabl[start:stop + len(end)]
+
+        # (no "%" in this code; see _LATEX_STAMP_LONGTABLE)
+        code = ["\\begingroup",
+                "\\sbox4{" + tabular + "}\\relax",
+                "\\dimen4=0pt\\relax"]
+
+        # height of the footnotes
+        rule = tabular.rfind('\\bottomrule')
+        notes = tabular[rule + len('\\bottomrule'):-len(end)].strip() if rule != -1 else ''
+        if notes:
+            code += [f"\\sbox6{{\\begin{{tabular}}{{{align}}}",
+                     notes,
+                     "\\end{tabular}}\\relax",
+                     "\\dimen4=\\dimexpr\\ht6+\\dp6\\relax"]
+
+        # scale the table down if it is wider than the line
+        if scale:
+            code += ["\\ifdim\\wd4>\\linewidth",
+                     "\\dimen4=\\dimexpr\\dimen4*\\numexpr\\linewidth\\relax/\\numexpr\\wd4\\relax\\relax",
+                     "\\sbox4{\\resizebox{\\linewidth}{!}{\\usebox4}}\\relax",
+                     "\\fi"]
+
+        code += [f"\\sbox6{{{stamp_box}}}\\relax"]
+        if feats['fit']:
+            code += ["\\dimen6=\\dimexpr\\ht4+\\dp4-\\dimen4\\relax",
+                     self.__to_latex_stamp_fit__('\\wd4', '\\dimen6').rstrip('\n')]
+
+        overlay = "\\makebox[\\wd4][c]{\\raisebox{\\dimen6}[0pt][0pt]{\\usebox6}}"
+        if feats['layer'] == 'back':
+            printed = f"\\leavevmode\\makebox[0pt][l]{{{overlay}}}\\usebox4"
+        else:
+            printed = f"\\leavevmode\\usebox4\\makebox[0pt][r]{{{overlay}}}"
+        code += ["\\dimen6=\\dimexpr(\\ht4-\\dp4+\\dimen4-\\ht6+\\dp6)/2\\relax",
+                 printed + "\\endgroup"]
+
+        return tabl[:start] + "\n".join(code) + tabl[stop + len(end):]
+
+    def __to_latex_stamp_longtable__(self, tabl, stamp_box, feats, ncols):
+        # Stamp of a multipage table. See _LATEX_STAMP_LONGTABLE.
+        body_begins = '% ----------------- BODY begins -----------------'
+        body_ends = '% ----------------- BODY ends -----------------'
+        if body_begins not in tabl or body_ends not in tabl:
+            return tabl
+
+        # the id keeps the positions of different tables apart in the .aux file
+        uid = "tpstamp@" + hashlib.md5((tabl + stamp_box).encode()).hexdigest()[:8]
+
+        # every row of the body saves its position (one of them draws the stamp)
+        head, rest = tabl.split(body_begins, 1)
+        body, tail = rest.rsplit(body_ends, 1)
+        rows = body.split('\n')
+        n = 0
+        for i, row in enumerate(rows):
+            if row.rstrip().endswith('\\\\'):
+                n += 1
+                rows[i] = row.rstrip() + f"\\noalign{{\\tpstampanchor{{{n}}}}}"
+        tabl = head + body_begins + '\n'.join(rows) + body_ends + tail
+
+        # top and bottom rules save their position on every page; a row
+        # with no height, in the first header, saves the left and right
+        # limits of the table
+        page = "\\the\\value{page}"
+        edges = (f"\\multicolumn{{{ncols}}}{{@{{}}l@{{}}}}"
+                 "{\\tpstamprec{L}\\hfill\\tpstamprec{R}}"
+                 "\\\\*[-\\dimexpr\\ht\\csname @arstrutbox\\endcsname"
+                 "+\\dp\\csname @arstrutbox\\endcsname\\relax]\n")
+        top = f"\\noalign{{\\tpstamprec{{T@{page}}}}}\\toprule"
+        tabl = tabl.replace('\\bottomrule', f"\\bottomrule\\noalign{{\\tpstamprec{{B@{page}}}}}")
+        tabl = tabl.replace('\\toprule', top)
+        tabl = tabl.replace(top, edges + top, 1)
+
+        # definitions
+        fit = self.__to_latex_stamp_fit__('\\dimen4', '\\dimen6') if feats['fit'] else ''
+        defs = (_LATEX_STAMP_LONGTABLE
+                .replace('<NEIGHBOR>', '-1' if feats['layer'] == 'back' else '+1')
+                .replace('<FIT>', fit)
+                .replace('<STAMP>', stamp_box)
+                .replace('<ID>', uid))
+        return tabl.replace('\\begin{longtable}', defs + '\\begin{longtable}', 1)
 
     # convert 
     # -------
